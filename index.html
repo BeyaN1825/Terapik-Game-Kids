@@ -23,18 +23,10 @@
       transform: scale(1.04) translateY(-3px);
       filter: drop-shadow(0 8px 12px rgba(139, 92, 246, 0.22));
     }
-    .room-label {
-      opacity: 0.92;
-      transition: opacity 0.2s ease;
-    }
-    .room-hotspot:hover .room-label {
-      opacity: 1;
-    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
 
-  <!-- CONTENEDOR PRINCIPAL -->
   <div id="app" class="flex-1 flex flex-col"></div>
 
   <!-- MODAL PARA LEER CUENTOS -->
@@ -61,9 +53,14 @@
   </div>
 
   <script>
-    // ==============================
-    // DATOS INICIALES Y PERSISTENCIA
-    // ==============================
+    // ======================================================
+    // CONFIGURACIÓN DE FIREBASE REALTIME DATABASE
+    // Reemplaza por tu URL real de Realtime Database:
+    // ej. "https://tu-proyecto-default-rtdb.firebaseio.com"
+    // ======================================================
+    const FIREBASE_DB_URL = 'https://firebaseio.com';
+    const DEFAULT_ADMIN_PIN = 'ADMIN2026';
+
     const DEFAULT_AREAS = [
       { id: 'cuentoterapia', name: 'Cuentoterapia', subtitle: 'Estantería de Cuentos', color: '#E9D8FD', text: '#6B21A8', desc: 'Biblioteca de cuentos terapéuticos para lectura y descarga en PDF.' },
       { id: 'emocional', name: 'Área Emocional', subtitle: 'Sillón Rosa / Lila', color: '#FCE7F3', text: '#BE185D', desc: 'Emociones, autoestima, ansiedad, frustración, enojo, miedo y regulación emocional.' },
@@ -97,71 +94,134 @@
       { id: 'c1', code: 'TERAPIK2026', label: 'Acceso General Demo', expires: '2027-12-31', active: true }
     ];
 
-    function loadState(key, fallback) {
-      try {
-        const saved = localStorage.getItem('terapik_' + key);
-        return saved ? JSON.parse(saved) : fallback;
-      } catch {
-        return fallback;
-      }
-    }
-
-    function saveState(key, value) {
-      localStorage.setItem('terapik_' + key, JSON.stringify(value));
-    }
-
     let state = {
-      areas: loadState('areas', DEFAULT_AREAS),
-      games: loadState('games', DEFAULT_GAMES),
-      stories: loadState('stories', DEFAULT_STORIES),
-      codes: loadState('codes', DEFAULT_CODES),
-      adminPin: loadState('adminPin', 'ADMIN2026'),
+      areas: DEFAULT_AREAS,
+      games: DEFAULT_GAMES,
+      stories: DEFAULT_STORIES,
+      codes: DEFAULT_CODES,
+      adminPin: DEFAULT_ADMIN_PIN,
+      siteTitle: 'TERAPIK',
+      welcomeMsg: '¡Bienvenida a tu consultorio virtual!',
       authenticated: sessionStorage.getItem('terapik_auth') === 'true',
       adminAuth: sessionStorage.getItem('terapik_admin') === 'true',
       view: sessionStorage.getItem('terapik_auth') === 'true' ? 'office' : 'login',
       selectedArea: null,
       adminTab: 'dashboard',
-      siteTitle: loadState('siteTitle', 'TERAPIK'),
-      welcomeMsg: loadState('welcomeMsg', '¡Bienvenida a tu consultorio virtual!')
+      editingGameId: null,
+      editingStoryId: null,
+      syncStatus: 'Conectando...',
+      isSaving: false
     };
 
-    // ==============================
-    // MUÑEQUITA PSICÓLOGA (SVG KAWAII)
-    // ==============================
+    // ======================================================
+    // CAPA FIREBASE REALTIME DATABASE (REST)
+    // ======================================================
+    function dbUrl(path) {
+      const base = FIREBASE_DB_URL.replace(/\/+$/, '');
+      return `${base}/terapik/${path}.json`;
+    }
+
+    function objectToArray(obj, fallback) {
+      if (!obj) return fallback;
+      if (Array.isArray(obj)) return obj.filter(Boolean);
+      return Object.entries(obj).map(([key, val]) => ({ id: val.id || key, ...val }));
+    }
+
+    async function rtdbGet(path) {
+      const res = await fetch(dbUrl(path), { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    async function rtdbPut(path, data) {
+      const res = await fetch(dbUrl(path), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    async function rtdbDelete(path) {
+      const res = await fetch(dbUrl(path), { method: 'DELETE' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    }
+
+    async function syncFromCloud(seedIfEmpty = false) {
+      try {
+        const data = await rtdbGet('');
+        if (!data && seedIfEmpty && state.adminAuth) {
+          await seedInitialCloudData();
+          return;
+        }
+        if (data) {
+          state.areas = objectToArray(data.areas, DEFAULT_AREAS);
+          state.games = objectToArray(data.games, DEFAULT_GAMES);
+          state.stories = objectToArray(data.stories, DEFAULT_STORIES);
+          state.codes = objectToArray(data.codes, DEFAULT_CODES);
+          if (data.config) {
+            state.siteTitle = data.config.siteTitle || 'TERAPIK';
+            state.welcomeMsg = data.config.welcomeMsg || '¡Bienvenida a tu consultorio virtual!';
+            state.adminPin = data.config.adminPin || DEFAULT_ADMIN_PIN;
+          }
+        }
+        state.syncStatus = 'Sincronizado en la nube';
+      } catch (err) {
+        console.warn('Error sincronizando con Realtime Database:', err);
+        state.syncStatus = 'Revisa la URL de Realtime Database';
+      }
+      render();
+    }
+
+    async function seedInitialCloudData() {
+      const toMap = (arr) => Object.fromEntries(arr.map(item => [item.id, item]));
+      await rtdbPut('', {
+        areas: toMap(DEFAULT_AREAS),
+        games: toMap(DEFAULT_GAMES),
+        stories: toMap(DEFAULT_STORIES),
+        codes: toMap(DEFAULT_CODES),
+        config: {
+          siteTitle: 'TERAPIK',
+          welcomeMsg: '¡Bienvenida a tu consultorio virtual!',
+          adminPin: DEFAULT_ADMIN_PIN
+        }
+      });
+      await syncFromCloud(false);
+    }
+
+    function requireAdmin() {
+      if (!state.adminAuth || state.view !== 'admin') {
+        alert('Acción restringida: inicia sesión como administradora con ADMIN2026.');
+        return false;
+      }
+      return true;
+    }
+
+    // ======================================================
+    // MUÑEQUITA PSICÓLOGA (SVG)
+    // ======================================================
     function renderGuideSVG(size = 120) {
       return `
         <svg width="${size}" height="${size}" viewBox="0 0 180 180" fill="none" xmlns="http://www.w3.org/2000/svg" class="select-none">
-          <!-- Fondo suave circular -->
           <circle cx="90" cy="92" r="72" fill="#F3E8FF" />
-          <!-- Cabello castaño claro trasero -->
           <path d="M46 86C46 48 68 34 90 34C112 34 134 48 134 86C134 114 128 130 120 134H60C52 130 46 114 46 86Z" fill="#B68963"/>
-          <!-- Cuerpo / Vestido pastel de psicóloga -->
           <path d="M58 158C58 132 70 120 90 120C110 120 122 132 122 158H58Z" fill="#FFFFFF"/>
-          <!-- Saco lila pastel -->
           <path d="M56 158C56 132 68 119 82 119L90 144L98 119C112 119 124 132 124 158H56Z" fill="#D8B4FE"/>
-          <!-- Cuello blusa rosa -->
           <path d="M81 119L90 134L99 119" stroke="#F472B6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-          <!-- Libreta terapéutica -->
           <rect x="102" y="130" width="24" height="30" rx="5" fill="#FBCFE8" stroke="#EC4899" stroke-width="2"/>
           <line x1="108" y1="140" x2="120" y2="140" stroke="#BE185D" stroke-width="2" stroke-linecap="round"/>
           <line x1="108" y1="147" x2="117" y2="147" stroke="#BE185D" stroke-width="2" stroke-linecap="round"/>
-          <!-- Cuello -->
           <rect x="82" y="108" width="16" height="14" rx="6" fill="#FDE2CF"/>
-          <!-- Rostro -->
           <circle cx="90" cy="82" r="32" fill="#FDE2CF"/>
-          <!-- Flequillo castaño claro -->
           <path d="M58 76C60 54 74 46 90 46C106 46 120 54 122 76C114 66 104 62 94 64C84 62 70 64 58 76Z" fill="#C49A74"/>
-          <!-- Ojos kawaii -->
           <circle cx="78" cy="84" r="4.5" fill="#4A3B5C"/>
           <circle cx="76.5" cy="82.5" r="1.5" fill="#FFFFFF"/>
           <circle cx="102" cy="84" r="4.5" fill="#4A3B5C"/>
           <circle cx="100.5" cy="82.5" r="1.5" fill="#FFFFFF"/>
-          <!-- Mejillas rosadas -->
           <ellipse cx="69" cy="91" rx="5.5" ry="3.2" fill="#F9A8D4" opacity="0.7"/>
           <ellipse cx="111" cy="91" rx="5.5" ry="3.2" fill="#F9A8D4" opacity="0.7"/>
-          <!-- Sonrisa amigable -->
           <path d="M84 93C86.5 96.5 93.5 96.5 96 93" stroke="#831843" stroke-width="2.5" stroke-linecap="round"/>
-          <!-- Moño pastel en el cabello -->
           <circle cx="118" cy="54" r="5" fill="#F472B6"/>
           <ellipse cx="111" cy="53" rx="6" ry="4" transform="rotate(-20 111 53)" fill="#F9A8D4"/>
           <ellipse cx="125" cy="55" rx="6" ry="4" transform="rotate(20 125 55)" fill="#F9A8D4"/>
@@ -169,9 +229,9 @@
       `;
     }
 
-    // ==============================
-    // NAVEGACIÓN
-    // ==============================
+    // ======================================================
+    // NAVEGACIÓN Y ACCESO
+    // ======================================================
     function setView(view, areaId = null) {
       state.view = view;
       if (areaId) state.selectedArea = areaId;
@@ -187,17 +247,15 @@
       setView('login');
     }
 
-    // ==============================
-    // PANTALLA 1: ACCESO POR CÓDIGO
-    // ==============================
-    function handleLogin(e) {
+    async function handleLogin(e) {
       e.preventDefault();
+      await syncFromCloud(false);
       const input = document.getElementById('access-code-input').value.trim().toUpperCase();
       const errorBox = document.getElementById('login-error');
       const today = new Date().toISOString().split('T')[0];
 
       const match = state.codes.find(c =>
-        c.code.toUpperCase() === input &&
+        String(c.code || '').toUpperCase() === input &&
         c.active &&
         (!c.expires || c.expires >= today)
       );
@@ -226,7 +284,6 @@
             <p class="text-sm text-[#8B7A9E] mb-6">
               Espacio exclusivo para psicólogas infantiles, infantojuveniles y terapeutas.
             </p>
-
             <form onsubmit="handleLogin(event)" class="space-y-4">
               <input
                 id="access-code-input"
@@ -236,38 +293,30 @@
                 class="w-full px-5 py-3.5 rounded-2xl border-2 border-[#E9D8FD] bg-[#FDF8F5] text-center font-bold tracking-wider text-[#4A3B5C] focus:outline-none focus:border-[#A78BFA]"
               />
               <div id="login-error" class="hidden text-xs font-semibold text-[#BE185D] bg-[#FCE7F3] px-4 py-2.5 rounded-xl"></div>
-              <button
-                type="submit"
-                class="w-full py-3.5 rounded-2xl bg-[#A78BFA] hover:bg-[#8B5CF6] text-white font-bold tracking-wide shadow-md transition"
-              >
+              <button type="submit" class="w-full py-3.5 rounded-2xl bg-[#A78BFA] hover:bg-[#8B5CF6] text-white font-bold tracking-wide shadow-md transition">
                 INGRESAR
               </button>
             </form>
-
-            <div class="mt-6 pt-4 border-t border-[#F3E8FF]">
-              <button onclick="setView('admin_login')" class="text-xs font-bold text-[#9333EA] hover:underline">
-                Acceso Administración (/admin)
+            <div class="mt-6 pt-4 border-t border-[#F3E8FF] flex flex-col items-center gap-2">
+              <button onclick="setView('admin_login')" class="px-4 py-2 rounded-full bg-[#F3E8FF] text-xs font-bold text-[#6B21A8] hover:bg-[#E9D8FD]">
+                Administrador
               </button>
+              <span class="text-[11px] text-[#9D85B2]">${state.syncStatus}</span>
             </div>
           </div>
         </div>
       `;
     }
 
-    // ==============================
-    // BARRA SUPERIOR DEL CONSULTORIO
-    // ==============================
     function renderTopbar() {
       return `
         <header class="bg-white/90 backdrop-blur border-b-2 border-[#F3E8FF] sticky top-0 z-30">
           <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3 cursor-pointer" onclick="setView('office')">
-              <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#D8B4FE] to-[#F9A8D4] flex items-center justify-center text-white font-bold text-xl shadow-sm">
-                T
-              </div>
+              <div class="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#D8B4FE] to-[#F9A8D4] flex items-center justify-center text-white font-bold text-xl shadow-sm">T</div>
               <div>
                 <h1 class="text-xl font-bold text-[#6B21A8] leading-none">${state.siteTitle}</h1>
-                <p class="text-[11px] font-semibold text-[#9D85B2]">Consultorio Terapéutico Virtual</p>
+                <p class="text-[11px] font-semibold text-[#9D85B2]">${state.syncStatus}</p>
               </div>
             </div>
             <nav class="flex flex-wrap items-center gap-2">
@@ -278,7 +327,7 @@
                 Cuentoterapia
               </button>
               <button onclick="setView(state.adminAuth ? 'admin' : 'admin_login')" class="px-4 py-2 rounded-full text-sm font-bold bg-[#E0F2FE] text-[#0369A1] hover:bg-[#BAE6FD] transition">
-                Admin
+                Administrador
               </button>
               <button onclick="logout()" class="px-4 py-2 rounded-full text-sm font-bold bg-[#FEE2E2] text-[#B91C1C] hover:bg-[#FECACA] transition">
                 Salir
@@ -289,9 +338,6 @@
       `;
     }
 
-    // ==============================
-    // PANTALLA 2: CONSULTORIO INTERACTIVO
-    // ==============================
     function renderOffice() {
       return `
         ${renderTopbar()}
@@ -302,155 +348,87 @@
                 ${renderGuideSVG(64)}
                 <div>
                   <h2 class="text-lg md:text-2xl font-bold text-[#4A3B5C]">Toca cualquier objeto del consultorio</h2>
-                  <p class="text-xs md:text-sm text-[#8B7A9E]">Cada elemento te lleva directamente a sus videojuegos o cuentos terapéuticos.</p>
+                  <p class="text-xs md:text-sm text-[#8B7A9E]">Contenido sincronizado en tiempo real con Firebase Realtime Database.</p>
                 </div>
               </div>
-              <span class="self-start md:self-center px-4 py-1.5 rounded-full bg-[#F3E8FF] text-[#7E22CE] text-xs font-bold">
-                9 áreas interactivas
-              </span>
+              <button onclick="syncFromCloud(false)" class="self-start md:self-center px-4 py-1.5 rounded-full bg-[#F3E8FF] text-[#7E22CE] text-xs font-bold hover:bg-[#E9D8FD]">
+                Actualizar nube
+              </button>
             </div>
-
-            <!-- ESCENA HORIZONTAL DEL CONSULTORIO ILUSTRADO (SVG INTERACTIVO) -->
             <div class="w-full overflow-x-auto rounded-3xl border-2 border-[#F1E4F3] bg-[#FFFDFB]">
               <svg viewBox="0 0 1100 580" class="w-full min-w-[760px] h-auto block" xmlns="http://www.w3.org/2000/svg">
-                <!-- Pared y suelo pastel -->
                 <rect x="0" y="0" width="1100" height="400" fill="#FDF2F8" />
                 <rect x="0" y="395" width="1100" height="185" fill="#FDE8D7" />
                 <rect x="0" y="388" width="1100" height="12" fill="#F3E8FF" />
-
-                <!-- Ventana central -->
-                <g>
-                  <rect x="405" y="45" width="190" height="150" rx="18" fill="#E0F2FE" stroke="#FFFFFF" stroke-width="10"/>
-                  <line x1="500" y1="45" x2="500" y2="195" stroke="#FFFFFF" stroke-width="8"/>
-                  <line x1="405" y1="120" x2="595" y2="120" stroke="#FFFFFF" stroke-width="8"/>
-                  <circle cx="452" cy="82" r="18" fill="#FDE68A"/>
-                  <ellipse cx="545" cy="95" rx="28" ry="12" fill="#FFFFFF" opacity="0.9"/>
-                </g>
-
-                <!-- 1. ESTANTERÍA DE CUENTOS (CUENTOTERAPIA) -->
+                <rect x="405" y="45" width="190" height="150" rx="18" fill="#E0F2FE" stroke="#FFFFFF" stroke-width="10"/>
+                <line x1="500" y1="45" x2="500" y2="195" stroke="#FFFFFF" stroke-width="8"/>
+                <line x1="405" y1="120" x2="595" y2="120" stroke="#FFFFFF" stroke-width="8"/>
+                <circle cx="452" cy="82" r="18" fill="#FDE68A"/>
+                <ellipse cx="545" cy="95" rx="28" ry="12" fill="#FFFFFF" opacity="0.9"/>
                 <g class="room-hotspot" onclick="setView('area', 'cuentoterapia')">
                   <rect x="55" y="65" width="210" height="270" rx="18" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="6"/>
                   <line x1="65" y1="150" x2="255" y2="150" stroke="#E9D8FD" stroke-width="8"/>
                   <line x1="65" y1="235" x2="255" y2="235" stroke="#E9D8FD" stroke-width="8"/>
-                  <!-- Libros de colores -->
                   <rect x="78" y="88" width="22" height="58" rx="4" fill="#F9A8D4"/>
                   <rect x="106" y="96" width="24" height="50" rx="4" fill="#93C5FD"/>
                   <rect x="136" y="85" width="22" height="61" rx="4" fill="#C4B5FD"/>
                   <rect x="165" y="94" width="26" height="52" rx="4" fill="#6EE7B7"/>
                   <rect x="198" y="88" width="22" height="58" rx="4" fill="#FDE68A"/>
-                  <rect x="82" y="176" width="26" height="55" rx="4" fill="#FDBA74"/>
-                  <rect x="115" y="168" width="22" height="63" rx="4" fill="#F9A8D4"/>
-                  <rect x="145" y="178" width="28" height="53" rx="4" fill="#93C5FD"/>
-                  <rect x="180" y="172" width="22" height="59" rx="4" fill="#C4B5FD"/>
-                  <rect x="86" y="260" width="24" height="62" rx="4" fill="#6EE7B7"/>
-                  <rect x="118" y="268" width="26" height="54" rx="4" fill="#FDE68A"/>
-                  <rect x="152" y="256" width="24" height="66" rx="4" fill="#F9A8D4"/>
-                  <rect x="184" y="264" width="26" height="58" rx="4" fill="#93C5FD"/>
                   <rect x="85" y="343" width="150" height="28" rx="14" fill="#7E22CE"/>
-                  <text x="160" y="362" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700" class="room-label">Cuentoterapia</text>
+                  <text x="160" y="362" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Cuentoterapia</text>
                 </g>
-
-                <!-- 2. PIZARRÓN (CONDUCTUAL) -->
                 <g class="room-hotspot" onclick="setView('area', 'conductual')">
                   <rect x="655" y="55" width="265" height="175" rx="20" fill="#4A3B5C" stroke="#E9D5A1" stroke-width="10"/>
                   <text x="787" y="110" text-anchor="middle" fill="#FDF8F5" font-size="19" font-weight="700">¡Hoy avanzamos juntos!</text>
                   <circle cx="725" cy="158" r="15" fill="#6EE7B7"/>
                   <polygon points="787,140 793,153 807,155 797,165 799,179 787,172 775,179 777,165 767,155 781,153" fill="#FDE047"/>
-                  <path d="M845 147C839 138 825 142 827 154C829 164 845 174 845 174C845 174 861 164 863 154C865 142 851 138 845 147Z" fill="#F9A8D4"/>
                   <rect x="708" y="238" width="160" height="28" rx="14" fill="#B45309"/>
-                  <text x="788" y="257" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700" class="room-label">Área Conductual</text>
+                  <text x="788" y="257" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Área Conductual</text>
                 </g>
-
-                <!-- 3. SILLÓN ROSA / LILA (EMOCIONAL) -->
                 <g class="room-hotspot" onclick="setView('area', 'emocional')">
                   <rect x="65" y="395" width="185" height="62" rx="22" fill="#C4B5FD"/>
                   <rect x="50" y="425" width="215" height="58" rx="20" fill="#A78BFA"/>
-                  <rect x="40" y="415" width="32" height="68" rx="14" fill="#D8B4FE"/>
-                  <rect x="243" y="415" width="32" height="68" rx="14" fill="#D8B4FE"/>
-                  <!-- Cojín corazón -->
-                  <path d="M128 424C122 414 108 418 110 430C112 440 128 450 128 450C128 450 144 440 146 430C148 418 134 414 128 424Z" fill="#F472B6"/>
-                  <circle cx="195" cy="432" r="14" fill="#67E8F9"/>
                   <rect x="83" y="492" width="150" height="28" rx="14" fill="#BE185D"/>
-                  <text x="158" y="511" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700" class="room-label">Área Emocional</text>
+                  <text x="158" y="511" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Área Emocional</text>
                 </g>
-
-                <!-- 4. ESCRITORIO Y COMPUTADORA (COGNITIVA) -->
                 <g class="room-hotspot" onclick="setView('area', 'cognitiva')">
                   <rect x="340" y="315" width="215" height="20" rx="10" fill="#D6A982"/>
-                  <rect x="360" y="335" width="16" height="90" rx="6" fill="#C49A74"/>
-                  <rect x="520" y="335" width="16" height="90" rx="6" fill="#C49A74"/>
-                  <!-- Monitor -->
                   <rect x="398" y="232" width="102" height="68" rx="12" fill="#4A3B5C"/>
                   <rect x="406" y="240" width="86" height="52" rx="7" fill="#BAE6FD"/>
-                  <rect x="442" y="300" width="14" height="16" fill="#64748B"/>
-                  <rect x="424" y="310" width="50" height="6" rx="3" fill="#475569"/>
-                  <!-- Símbolo en pantalla -->
-                  <rect x="428" y="256" width="42" height="22" rx="10" fill="#8B5CF6"/>
-                  <circle cx="441" cy="267" r="3" fill="#FFFFFF"/>
-                  <circle cx="458" cy="267" r="3" fill="#FDE047"/>
                   <rect x="372" y="346" width="150" height="28" rx="14" fill="#047857"/>
-                  <text x="447" y="365" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700" class="room-label">Área Cognitiva</text>
+                  <text x="447" y="365" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Área Cognitiva</text>
                 </g>
-
-                <!-- 5. ALFOMBRA CENTRAL (JUEGO LIBRE) -->
                 <g class="room-hotspot" onclick="setView('area', 'juego_libre')">
                   <ellipse cx="520" cy="495" rx="205" ry="52" fill="#FFFFFF" stroke="#F9A8D4" stroke-width="8" stroke-dasharray="14 10"/>
                   <ellipse cx="520" cy="495" rx="170" ry="38" fill="#FCE7F3"/>
-                  <circle cx="420" cy="495" r="8" fill="#C4B5FD"/>
-                  <circle cx="620" cy="495" r="8" fill="#67E8F9"/>
-                  <text x="520" y="500" text-anchor="middle" fill="#0F766E" font-size="16" font-weight="700" class="room-label">Alfombra • Juego Libre</text>
+                  <text x="520" y="500" text-anchor="middle" fill="#0F766E" font-size="16" font-weight="700">Alfombra • Juego Libre</text>
                 </g>
-
-                <!-- 6. PELOTA Y JUGUETES (SOCIAL) -->
                 <g class="room-hotspot" onclick="setView('area', 'social')">
                   <circle cx="295" cy="510" r="28" fill="#67E8F9" stroke="#0284C7" stroke-width="3"/>
-                  <path d="M272 495C288 505 302 505 318 495" stroke="#F472B6" stroke-width="4" fill="none"/>
-                  <line x1="295" y1="482" x2="295" y2="538" stroke="#FFFFFF" stroke-width="4"/>
                   <rect x="242" y="544" width="106" height="24" rx="12" fill="#1D4ED8"/>
-                  <text x="295" y="560" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700" class="room-label">Área Social</text>
+                  <text x="295" y="560" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700">Área Social</text>
                 </g>
-
-                <!-- 7. CASITA DE JUGUETE (FAMILIAR) -->
                 <g class="room-hotspot" onclick="setView('area', 'familiar')">
                   <rect x="850" y="310" width="165" height="125" rx="12" fill="#FFF7ED" stroke="#FDBA74" stroke-width="4"/>
                   <polygon points="835,315 932,240 1030,315" fill="#F472B6"/>
-                  <rect x="912" y="370" width="40" height="65" rx="6" fill="#C4B5FD"/>
-                  <rect x="870" y="335" width="32" height="32" rx="6" fill="#BAE6FD"/>
-                  <rect x="962" y="335" width="32" height="32" rx="6" fill="#BAE6FD"/>
                   <rect x="862" y="442" width="142" height="28" rx="14" fill="#C2410C"/>
-                  <text x="933" y="461" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700" class="room-label">Área Familiar</text>
+                  <text x="933" y="461" text-anchor="middle" fill="#FFFFFF" font-size="13" font-weight="700">Área Familiar</text>
                 </g>
-
-                <!-- 8. ESTACIÓN DE ADOLESCENTES (AUDÍFONOS Y PUFF) -->
                 <g class="room-hotspot" onclick="setView('area', 'adolescentes')">
                   <rect x="875" y="486" width="130" height="58" rx="22" fill="#8B5CF6"/>
-                  <!-- Audífonos -->
-                  <path d="M915 516C915 496 965 496 965 516" stroke="#FFFFFF" stroke-width="6" fill="none" stroke-linecap="round"/>
-                  <rect x="907" y="512" width="14" height="22" rx="6" fill="#67E8F9"/>
-                  <rect x="959" y="512" width="14" height="22" rx="6" fill="#67E8F9"/>
                   <rect x="860" y="546" width="160" height="24" rx="12" fill="#5B21B6"/>
-                  <text x="940" y="562" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700" class="room-label">Estación Adolescentes</text>
+                  <text x="940" y="562" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700">Estación Adolescentes</text>
                 </g>
-
-                <!-- 9. ZONA ESCOLAR (MOCHILA Y BLOQUES) -->
                 <g class="room-hotspot" onclick="setView('area', 'escolar')">
                   <rect x="745" y="472" width="76" height="70" rx="20" fill="#38BDF8" stroke="#0284C7" stroke-width="3"/>
-                  <rect x="759" y="502" width="48" height="28" rx="8" fill="#BAE6FD"/>
-                  <path d="M768 472V462C768 456 798 456 798 462V472" stroke="#0284C7" stroke-width="4" fill="none"/>
                   <rect x="720" y="546" width="124" height="24" rx="12" fill="#0369A1"/>
-                  <text x="782" y="562" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700" class="room-label">Zona Escolar</text>
+                  <text x="782" y="562" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700">Zona Escolar</text>
                 </g>
               </svg>
             </div>
-
-            <!-- ACCESO RÁPIDO PARA MÓVILES -->
             <div class="mt-5 flex flex-wrap gap-2 justify-center">
               ${state.areas.map(a => `
-                <button
-                  onclick="setView('area', '${a.id}')"
-                  style="background:${a.color}; color:${a.text}"
-                  class="px-4 py-2 rounded-full text-xs md:text-sm font-bold hover:opacity-90 transition shadow-sm"
-                >
+                <button onclick="setView('area', '${a.id}')" style="background:${a.color}; color:${a.text}" class="px-4 py-2 rounded-full text-xs md:text-sm font-bold hover:opacity-90 transition shadow-sm">
                   ${a.name}
                 </button>
               `).join('')}
@@ -460,9 +438,6 @@
       `;
     }
 
-    // ==============================
-    // PANTALLA 3: ÁREA DE VIDEOJUEGOS / CUENTOTERAPIA
-    // ==============================
     function openStoryModal(id) {
       const s = state.stories.find(item => item.id === id);
       if (!s) return;
@@ -470,8 +445,7 @@
       document.getElementById('modal-story-title').textContent = s.title;
       document.getElementById('modal-story-age').textContent = 'Edad recomendada: ' + s.age;
       document.getElementById('modal-story-desc').textContent = s.desc;
-      const pdfLink = document.getElementById('modal-story-pdf');
-      pdfLink.href = s.pdf || '#';
+      document.getElementById('modal-story-pdf').href = s.pdf || '#';
       document.getElementById('story-modal').classList.remove('hidden');
     }
 
@@ -490,22 +464,17 @@
           <button onclick="setView('office')" class="mb-4 px-4 py-2 rounded-full bg-white border-2 border-[#E9D8FD] text-[#6B21A8] font-bold text-sm hover:bg-[#F3E8FF] transition">
             ← Volver al consultorio
           </button>
-
           <div class="rounded-[2rem] p-6 md:p-8 mb-6 flex flex-col md:flex-row items-center gap-6 shadow-sm border-2 border-white" style="background:${area.color}">
             ${renderGuideSVG(96)}
             <div class="text-center md:text-left">
-              <span class="inline-block px-3 py-1 rounded-full bg-white/80 text-xs font-bold mb-2" style="color:${area.text}">
-                ${area.subtitle}
-              </span>
+              <span class="inline-block px-3 py-1 rounded-full bg-white/80 text-xs font-bold mb-2" style="color:${area.text}">${area.subtitle}</span>
               <h2 class="text-3xl font-bold mb-1" style="color:${area.text}">${area.name}</h2>
               <p class="text-sm md:text-base font-medium text-[#4A3B5C]">${area.desc}</p>
             </div>
           </div>
-
           ${items.length === 0 ? `
             <div class="bg-white rounded-3xl p-10 text-center border-2 border-dashed border-[#E9D8FD]">
               <p class="font-bold text-[#8B7A9E]">Aún no hay ${isStories ? 'cuentos' : 'videojuegos'} publicados en esta área.</p>
-              <p class="text-sm text-[#A594B8] mt-1">Puedes agregarlos fácilmente desde el panel de Administración.</p>
             </div>
           ` : `
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -520,12 +489,8 @@
                     <p class="text-sm text-[#6B5B7B] mb-3 flex-1">${s.desc}</p>
                     <p class="text-xs font-bold text-[#9D85B2] mb-4">Edad recomendada: ${s.age}</p>
                     <div class="flex gap-2">
-                      <button onclick="openStoryModal('${s.id}')" class="flex-1 py-2.5 rounded-2xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-bold text-sm transition">
-                        LEER CUENTO
-                      </button>
-                      <a href="${s.pdf || '#'}" target="_blank" rel="noopener" class="px-4 py-2.5 rounded-2xl bg-[#FCE7F3] hover:bg-[#FBCFE8] text-[#BE185D] font-bold text-sm transition">
-                        PDF
-                      </a>
+                      <button onclick="openStoryModal('${s.id}')" class="flex-1 py-2.5 rounded-2xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-bold text-sm transition">LEER CUENTO</button>
+                      <a href="${s.pdf || '#'}" target="_blank" rel="noopener" class="px-4 py-2.5 rounded-2xl bg-[#FCE7F3] hover:bg-[#FBCFE8] text-[#BE185D] font-bold text-sm transition">PDF</a>
                     </div>
                   </div>
                 </article>
@@ -538,12 +503,8 @@
                     <span class="inline-block self-start px-3 py-1 rounded-full bg-[#ECFDF5] text-[#047857] text-xs font-bold mb-2">${g.age}</span>
                     <h3 class="text-xl font-bold text-[#4A3B5C] mb-1">${g.title}</h3>
                     <p class="text-sm text-[#6B5B7B] mb-2 flex-1">${g.desc}</p>
-                    <p class="text-xs text-[#7E22CE] font-semibold bg-[#F5F3FF] rounded-xl px-3 py-2 mb-4">
-                      <strong>Objetivo:</strong> ${g.goal}
-                    </p>
-                    <a href="${g.url || '#'}" target="_blank" rel="noopener" class="block text-center w-full py-2.5 rounded-2xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-bold tracking-wide text-sm transition">
-                      JUGAR
-                    </a>
+                    <p class="text-xs text-[#7E22CE] font-semibold bg-[#F5F3FF] rounded-xl px-3 py-2 mb-4"><strong>Objetivo:</strong> ${g.goal}</p>
+                    <a href="${g.url || '#'}" target="_blank" rel="noopener" class="block text-center w-full py-2.5 rounded-2xl bg-[#8B5CF6] hover:bg-[#7C3AED] text-white font-bold tracking-wide text-sm transition">JUGAR</a>
                   </div>
                 </article>
               `).join('')}
@@ -553,16 +514,18 @@
       `;
     }
 
-    // ==============================
-    // PANEL DE ADMINISTRACIÓN (/admin)
-    // ==============================
-    function handleAdminLogin(e) {
+    // ======================================================
+    // ADMINISTRACIÓN PROTEGIDA CON ADMIN2026
+    // ======================================================
+    async function handleAdminLogin(e) {
       e.preventDefault();
+      await syncFromCloud(false);
       const pin = document.getElementById('admin-pin-input').value.trim();
       const err = document.getElementById('admin-login-error');
       if (pin === state.adminPin) {
         state.adminAuth = true;
         sessionStorage.setItem('terapik_admin', 'true');
+        await syncFromCloud(true);
         setView('admin');
       } else {
         err.textContent = 'Clave administrativa incorrecta.';
@@ -589,13 +552,23 @@
 
     function setAdminTab(tab) {
       state.adminTab = tab;
+      state.editingGameId = null;
+      state.editingStoryId = null;
       render();
     }
 
-    function addGame(e) {
+    function startEditGame(id) {
+      if (!requireAdmin()) return;
+      state.editingGameId = id;
+      render();
+    }
+
+    async function saveGame(e) {
       e.preventDefault();
-      const newGame = {
-        id: 'g_' + Date.now(),
+      if (!requireAdmin()) return;
+      const id = state.editingGameId || ('g_' + Date.now());
+      const game = {
+        id,
         title: document.getElementById('g-title').value.trim(),
         area: document.getElementById('g-area').value,
         desc: document.getElementById('g-desc').value.trim(),
@@ -604,21 +577,29 @@
         url: document.getElementById('g-url').value.trim(),
         cover: document.getElementById('g-cover').value.trim()
       };
-      state.games.push(newGame);
-      saveState('games', state.games);
+      await rtdbPut(`games/${id}`, game);
+      state.editingGameId = null;
+      await syncFromCloud(false);
+    }
+
+    async function deleteGame(id) {
+      if (!requireAdmin()) return;
+      await rtdbDelete(`games/${id}`);
+      await syncFromCloud(false);
+    }
+
+    function startEditStory(id) {
+      if (!requireAdmin()) return;
+      state.editingStoryId = id;
       render();
     }
 
-    function deleteGame(id) {
-      state.games = state.games.filter(g => g.id !== id);
-      saveState('games', state.games);
-      render();
-    }
-
-    function addStory(e) {
+    async function saveStory(e) {
       e.preventDefault();
-      const newStory = {
-        id: 's_' + Date.now(),
+      if (!requireAdmin()) return;
+      const id = state.editingStoryId || ('s_' + Date.now());
+      const story = {
+        id,
         title: document.getElementById('s-title').value.trim(),
         theme: document.getElementById('s-theme').value.trim(),
         age: document.getElementById('s-age').value.trim(),
@@ -626,54 +607,57 @@
         pdf: document.getElementById('s-pdf').value.trim(),
         cover: document.getElementById('s-cover').value.trim()
       };
-      state.stories.push(newStory);
-      saveState('stories', state.stories);
-      render();
+      await rtdbPut(`stories/${id}`, story);
+      state.editingStoryId = null;
+      await syncFromCloud(false);
     }
 
-    function deleteStory(id) {
-      state.stories = state.stories.filter(s => s.id !== id);
-      saveState('stories', state.stories);
-      render();
+    async function deleteStory(id) {
+      if (!requireAdmin()) return;
+      await rtdbDelete(`stories/${id}`);
+      await syncFromCloud(false);
     }
 
-    function addCode(e) {
+    async function addCode(e) {
       e.preventDefault();
-      const code = document.getElementById('c-code').value.trim().toUpperCase();
-      state.codes.push({
-        id: 'c_' + Date.now(),
-        code,
+      if (!requireAdmin()) return;
+      const id = 'c_' + Date.now();
+      const codeObj = {
+        id,
+        code: document.getElementById('c-code').value.trim().toUpperCase(),
         label: document.getElementById('c-label').value.trim(),
         expires: document.getElementById('c-expires').value,
         active: true
-      });
-      saveState('codes', state.codes);
-      render();
+      };
+      await rtdbPut(`codes/${id}`, codeObj);
+      await syncFromCloud(false);
     }
 
-    function toggleCode(id) {
-      state.codes = state.codes.map(c => c.id === id ? { ...c, active: !c.active } : c);
-      saveState('codes', state.codes);
-      render();
+    async function toggleCode(id) {
+      if (!requireAdmin()) return;
+      const current = state.codes.find(c => c.id === id);
+      if (!current) return;
+      await rtdbPut(`codes/${id}`, { ...current, active: !current.active });
+      await syncFromCloud(false);
     }
 
-    function deleteCode(id) {
-      state.codes = state.codes.filter(c => c.id !== id);
-      saveState('codes', state.codes);
-      render();
+    async function deleteCode(id) {
+      if (!requireAdmin()) return;
+      await rtdbDelete(`codes/${id}`);
+      await syncFromCloud(false);
     }
 
-    function saveSettings(e) {
+    async function saveSettings(e) {
       e.preventDefault();
-      state.siteTitle = document.getElementById('set-title').value.trim() || 'TERAPIK';
-      state.welcomeMsg = document.getElementById('set-welcome').value.trim();
-      const newPin = document.getElementById('set-pin').value.trim();
-      if (newPin) state.adminPin = newPin;
-      saveState('siteTitle', state.siteTitle);
-      saveState('welcomeMsg', state.welcomeMsg);
-      saveState('adminPin', state.adminPin);
-      alert('Configuración guardada correctamente.');
-      render();
+      if (!requireAdmin()) return;
+      const nextPin = document.getElementById('set-pin').value.trim() || state.adminPin;
+      await rtdbPut('config', {
+        siteTitle: document.getElementById('set-title').value.trim() || 'TERAPIK',
+        welcomeMsg: document.getElementById('set-welcome').value.trim(),
+        adminPin: nextPin
+      });
+      await syncFromCloud(false);
+      alert('Configuración guardada en Firebase Realtime Database.');
     }
 
     function renderAdmin() {
@@ -691,46 +675,46 @@
       if (state.adminTab === 'dashboard') {
         const activeCodes = state.codes.filter(c => c.active).length;
         content = `
-          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-6">Resumen de ${state.siteTitle}</h2>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
-            <div class="bg-[#F3E8FF] p-6 rounded-3xl">
-              <p class="text-sm font-bold text-[#7E22CE]">Videojuegos publicados</p>
-              <p class="text-4xl font-bold text-[#4A3B5C] mt-1">${state.games.length}</p>
-            </div>
-            <div class="bg-[#FCE7F3] p-6 rounded-3xl">
-              <p class="text-sm font-bold text-[#BE185D]">Cuentos disponibles</p>
-              <p class="text-4xl font-bold text-[#4A3B5C] mt-1">${state.stories.length}</p>
-            </div>
-            <div class="bg-[#D1FAE5] p-6 rounded-3xl">
-              <p class="text-sm font-bold text-[#047857]">Códigos activos</p>
-              <p class="text-4xl font-bold text-[#4A3B5C] mt-1">${activeCodes}</p>
-            </div>
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <h2 class="text-2xl font-bold text-[#4A3B5C]">Resumen de ${state.siteTitle}</h2>
+            <button onclick="seedInitialCloudData()" class="px-4 py-2 rounded-xl bg-[#F3E8FF] text-[#6B21A8] text-xs font-bold hover:bg-[#E9D8FD]">
+              Inicializar datos base en la nube
+            </button>
           </div>
-          <p class="text-sm text-[#8B7A9E]">Usa el menú lateral para agregar videojuegos, subir cuentos en PDF o crear nuevos códigos de acceso para las psicólogas.</p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+            <div class="bg-[#F3E8FF] p-6 rounded-3xl"><p class="text-sm font-bold text-[#7E22CE]">Videojuegos</p><p class="text-4xl font-bold text-[#4A3B5C] mt-1">${state.games.length}</p></div>
+            <div class="bg-[#FCE7F3] p-6 rounded-3xl"><p class="text-sm font-bold text-[#BE185D]">Cuentos</p><p class="text-4xl font-bold text-[#4A3B5C] mt-1">${state.stories.length}</p></div>
+            <div class="bg-[#D1FAE5] p-6 rounded-3xl"><p class="text-sm font-bold text-[#047857]">Códigos activos</p><p class="text-4xl font-bold text-[#4A3B5C] mt-1">${activeCodes}</p></div>
+          </div>
+          <p class="text-xs text-[#8B7A9E]">Estado: ${state.syncStatus}</p>
         `;
       } else if (state.adminTab === 'games') {
+        const editing = state.games.find(g => g.id === state.editingGameId) || {};
         content = `
-          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Gestión de Videojuegos</h2>
-          <form onsubmit="addGame(event)" class="bg-[#FDF8F5] p-5 rounded-3xl border border-[#E9D8FD] grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
-            <input id="g-title" required placeholder="Nombre del videojuego" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
+          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">${state.editingGameId ? 'Editar Videojuego' : 'Agregar Videojuego'}</h2>
+          <form onsubmit="saveGame(event)" class="bg-[#FDF8F5] p-5 rounded-3xl border border-[#E9D8FD] grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
+            <input id="g-title" value="${editing.title || ''}" required placeholder="Nombre del videojuego" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
             <select id="g-area" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] bg-white">
-              ${state.areas.filter(a => a.id !== 'cuentoterapia').map(a => `<option value="${a.id}">${a.name}</option>`).join('')}
+              ${state.areas.filter(a => a.id !== 'cuentoterapia').map(a => `<option value="${a.id}" ${editing.area === a.id ? 'selected' : ''}>${a.name}</option>`).join('')}
             </select>
-            <input id="g-age" required placeholder="Edad recomendada (ej. 5 a 9 años)" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            <input id="g-goal" required placeholder="Objetivo terapéutico" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            <input id="g-url" required placeholder="Enlace del videojuego (https://...)" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2" />
-            <input id="g-cover" placeholder="URL de portada ilustrada (opcional)" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2" />
-            <textarea id="g-desc" required placeholder="Breve descripción" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2"></textarea>
-            <button type="submit" class="md:col-span-2 py-2.5 rounded-2xl bg-[#8B5CF6] text-white font-bold">Agregar Videojuego</button>
+            <input id="g-age" value="${editing.age || ''}" required placeholder="Edad recomendada" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
+            <input id="g-goal" value="${editing.goal || ''}" required placeholder="Objetivo terapéutico" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
+            <input id="g-url" value="${editing.url || ''}" required placeholder="Enlace del videojuego" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2" />
+            <input id="g-cover" value="${editing.cover || ''}" placeholder="URL de portada ilustrada" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2" />
+            <textarea id="g-desc" required placeholder="Breve descripción" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2">${editing.desc || ''}</textarea>
+            <div class="md:col-span-2 flex gap-2">
+              <button type="submit" class="flex-1 py-2.5 rounded-2xl bg-[#8B5CF6] text-white font-bold">${state.editingGameId ? 'Guardar Cambios' : 'Publicar en la Nube'}</button>
+              ${state.editingGameId ? `<button type="button" onclick="state.editingGameId=null;render()" class="px-5 py-2.5 rounded-2xl bg-[#E2E8F0] text-[#475569] font-bold">Cancelar</button>` : ''}
+            </div>
           </form>
           <div class="space-y-3">
             ${state.games.map(g => `
               <div class="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E9D8FD] p-4 rounded-2xl">
-                <div>
-                  <p class="font-bold text-[#4A3B5C]">${g.title} <span class="text-xs px-2 py-0.5 rounded-full bg-[#F3E8FF] text-[#7E22CE] ml-1">${g.area}</span></p>
-                  <p class="text-xs text-[#8B7A9E]">${g.age} • ${g.url}</p>
+                <div><p class="font-bold text-[#4A3B5C]">${g.title} <span class="text-xs px-2 py-0.5 rounded-full bg-[#F3E8FF] text-[#7E22CE] ml-1">${g.area}</span></p><p class="text-xs text-[#8B7A9E]">${g.age} • ${g.url}</p></div>
+                <div class="flex gap-2">
+                  <button onclick="startEditGame('${g.id}')" class="px-3 py-1.5 rounded-xl bg-[#E0F2FE] text-[#0369A1] text-xs font-bold">Editar</button>
+                  <button onclick="deleteGame('${g.id}')" class="px-3 py-1.5 rounded-xl bg-[#FEE2E2] text-[#B91C1C] text-xs font-bold">Eliminar</button>
                 </div>
-                <button onclick="deleteGame('${g.id}')" class="px-3 py-1.5 rounded-xl bg-[#FEE2E2] text-[#B91C1C] text-xs font-bold">Eliminar</button>
               </div>
             `).join('')}
           </div>
@@ -739,59 +723,50 @@
         content = `
           <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Áreas Terapéuticas</h2>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            ${state.areas.map(a => `
-              <div class="p-4 rounded-2xl border border-[#E9D8FD]" style="background:${a.color}">
-                <h3 class="font-bold" style="color:${a.text}">${a.name}</h3>
-                <p class="text-xs font-semibold text-[#4A3B5C]">Objeto: ${a.subtitle}</p>
-                <p class="text-xs text-[#6B5B7B] mt-1">${a.desc}</p>
-              </div>
-            `).join('')}
+            ${state.areas.map(a => `<div class="p-4 rounded-2xl border border-[#E9D8FD]" style="background:${a.color}"><h3 class="font-bold" style="color:${a.text}">${a.name}</h3><p class="text-xs text-[#4A3B5C] mt-1">${a.desc}</p></div>`).join('')}
           </div>
         `;
       } else if (state.adminTab === 'stories') {
+        const editing = state.stories.find(s => s.id === state.editingStoryId) || {};
         content = `
-          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Gestión de Cuentoterapia</h2>
-          <form onsubmit="addStory(event)" class="bg-[#FDF8F5] p-5 rounded-3xl border border-[#E9D8FD] grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
-            <input id="s-title" required placeholder="Título del cuento" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            <input id="s-theme" required placeholder="Tema terapéutico" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            <input id="s-age" required placeholder="Edad recomendada" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            <input id="s-pdf" required placeholder="Enlace del archivo PDF (Drive/URL)" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            <input id="s-cover" placeholder="URL de portada ilustrada (opcional)" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2" />
-            <textarea id="s-desc" required placeholder="Descripción o sinopsis del cuento" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2"></textarea>
-            <button type="submit" class="md:col-span-2 py-2.5 rounded-2xl bg-[#EC4899] text-white font-bold">Agregar Cuento</button>
+          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">${state.editingStoryId ? 'Editar Cuento' : 'Agregar Cuento'}</h2>
+          <form onsubmit="saveStory(event)" class="bg-[#FDF8F5] p-5 rounded-3xl border border-[#E9D8FD] grid grid-cols-1 md:grid-cols-2 gap-3 mb-6">
+            <input id="s-title" value="${editing.title || ''}" required placeholder="Título del cuento" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
+            <input id="s-theme" value="${editing.theme || ''}" required placeholder="Tema terapéutico" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
+            <input id="s-age" value="${editing.age || ''}" required placeholder="Edad recomendada" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
+            <input id="s-pdf" value="${editing.pdf || ''}" required placeholder="Enlace del archivo PDF" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
+            <input id="s-cover" value="${editing.cover || ''}" placeholder="URL de portada ilustrada" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2" />
+            <textarea id="s-desc" required placeholder="Descripción del cuento" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] md:col-span-2">${editing.desc || ''}</textarea>
+            <div class="md:col-span-2 flex gap-2">
+              <button type="submit" class="flex-1 py-2.5 rounded-2xl bg-[#EC4899] text-white font-bold">${state.editingStoryId ? 'Guardar Cambios' : 'Publicar en la Nube'}</button>
+              ${state.editingStoryId ? `<button type="button" onclick="state.editingStoryId=null;render()" class="px-5 py-2.5 rounded-2xl bg-[#E2E8F0] text-[#475569] font-bold">Cancelar</button>` : ''}
+            </div>
           </form>
           <div class="space-y-3">
             ${state.stories.map(s => `
               <div class="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E9D8FD] p-4 rounded-2xl">
-                <div>
-                  <p class="font-bold text-[#4A3B5C]">${s.title}</p>
-                  <p class="text-xs text-[#8B7A9E]">${s.theme} • ${s.age}</p>
+                <div><p class="font-bold text-[#4A3B5C]">${s.title}</p><p class="text-xs text-[#8B7A9E]">${s.theme} • ${s.age}</p></div>
+                <div class="flex gap-2">
+                  <button onclick="startEditStory('${s.id}')" class="px-3 py-1.5 rounded-xl bg-[#E0F2FE] text-[#0369A1] text-xs font-bold">Editar</button>
+                  <button onclick="deleteStory('${s.id}')" class="px-3 py-1.5 rounded-xl bg-[#FEE2E2] text-[#B91C1C] text-xs font-bold">Eliminar</button>
                 </div>
-                <button onclick="deleteStory('${s.id}')" class="px-3 py-1.5 rounded-xl bg-[#FEE2E2] text-[#B91C1C] text-xs font-bold">Eliminar</button>
               </div>
             `).join('')}
           </div>
         `;
       } else if (state.adminTab === 'codes') {
         content = `
-          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Códigos de Acceso para Psicólogas</h2>
+          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Códigos de Acceso</h2>
           <form onsubmit="addCode(event)" class="bg-[#FDF8F5] p-5 rounded-3xl border border-[#E9D8FD] grid grid-cols-1 md:grid-cols-3 gap-3 mb-6">
             <input id="c-code" required placeholder="Ej. PSICO-ANA26" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD] uppercase font-bold" />
             <input id="c-label" required placeholder="Nombre / Referencia" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
             <input id="c-expires" type="date" class="px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            <button type="submit" class="md:col-span-3 py-2.5 rounded-2xl bg-[#10B981] text-white font-bold">Crear Código</button>
+            <button type="submit" class="md:col-span-3 py-2.5 rounded-2xl bg-[#10B981] text-white font-bold">Crear Código en la Nube</button>
           </form>
           <div class="space-y-3">
             ${state.codes.map(c => `
               <div class="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E9D8FD] p-4 rounded-2xl">
-                <div>
-                  <p class="font-bold text-[#4A3B5C] tracking-wider">${c.code}
-                    <span class="text-xs px-2 py-0.5 rounded-full ml-2 ${c.active ? 'bg-[#D1FAE5] text-[#047857]' : 'bg-[#FEE2E2] text-[#B91C1C]'}">
-                      ${c.active ? 'Activo' : 'Inactivo'}
-                    </span>
-                  </p>
-                  <p class="text-xs text-[#8B7A9E]">${c.label} • Vence: ${c.expires || 'Sin fecha'}</p>
-                </div>
+                <div><p class="font-bold text-[#4A3B5C] tracking-wider">${c.code}<span class="text-xs px-2 py-0.5 rounded-full ml-2 ${c.active ? 'bg-[#D1FAE5] text-[#047857]' : 'bg-[#FEE2E2] text-[#B91C1C]'}">${c.active ? 'Activo' : 'Inactivo'}</span></p><p class="text-xs text-[#8B7A9E]">${c.label} • Vence: ${c.expires || 'Sin fecha'}</p></div>
                 <div class="flex gap-2">
                   <button onclick="toggleCode('${c.id}')" class="px-3 py-1.5 rounded-xl bg-[#F3E8FF] text-[#6B21A8] text-xs font-bold">${c.active ? 'Desactivar' : 'Activar'}</button>
                   <button onclick="deleteCode('${c.id}')" class="px-3 py-1.5 rounded-xl bg-[#FEE2E2] text-[#B91C1C] text-xs font-bold">Eliminar</button>
@@ -801,27 +776,15 @@
           </div>
         `;
       } else if (state.adminTab === 'media') {
-        content = `
-          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Archivos y Portadas</h2>
-          <p class="text-sm text-[#8B7A9E]">En esta versión de un solo archivo, puedes usar enlaces directos de Google Drive, Canva o tu hosting para las portadas ilustradas y PDFs al crear videojuegos o cuentos.</p>
-        `;
+        content = `<h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Archivos y Portadas</h2><p class="text-sm text-[#8B7A9E]">Pega enlaces públicos de imágenes y PDFs (Drive, Storage o CDN) en los formularios de Videojuegos y Cuentoterapia para que todas las visitantes los vean.</p>`;
       } else if (state.adminTab === 'settings') {
         content = `
-          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Configuración del Sitio</h2>
+          <h2 class="text-2xl font-bold text-[#4A3B5C] mb-4">Configuración</h2>
           <form onsubmit="saveSettings(event)" class="bg-[#FDF8F5] p-5 rounded-3xl border border-[#E9D8FD] space-y-4 max-w-lg">
-            <div>
-              <label class="block text-xs font-bold text-[#6B21A8] mb-1">Nombre de la plataforma</label>
-              <input id="set-title" value="${state.siteTitle}" class="w-full px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-[#6B21A8] mb-1">Mensaje de bienvenida</label>
-              <input id="set-welcome" value="${state.welcomeMsg}" class="w-full px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-[#6B21A8] mb-1">Nueva clave de administradora (dejar vacío para conservar)</label>
-              <input id="set-pin" type="password" placeholder="Nueva clave" class="w-full px-4 py-2.5 rounded-xl border border-[#E9D8FD]" />
-            </div>
-            <button type="submit" class="px-6 py-2.5 rounded-2xl bg-[#6B21A8] text-white font-bold">Guardar Cambios</button>
+            <div><label class="block text-xs font-bold text-[#6B21A8] mb-1">Nombre</label><input id="set-title" value="${state.siteTitle}" class="w-full px-4 py-2.5 rounded-xl border border-[#E9D8FD]" /></div>
+            <div><label class="block text-xs font-bold text-[#6B21A8] mb-1">Bienvenida</label><input id="set-welcome" value="${state.welcomeMsg}" class="w-full px-4 py-2.5 rounded-xl border border-[#E9D8FD]" /></div>
+            <div><label class="block text-xs font-bold text-[#6B21A8] mb-1">Nueva clave de administradora</label><input id="set-pin" type="password" placeholder="Dejar vacío para mantener ADMIN2026" class="w-full px-4 py-2.5 rounded-xl border border-[#E9D8FD]" /></div>
+            <button type="submit" class="px-6 py-2.5 rounded-2xl bg-[#6B21A8] text-white font-bold">Guardar en la Nube</button>
           </form>
         `;
       }
@@ -832,28 +795,18 @@
             <h1 class="text-2xl font-bold text-[#6B21A8] mb-1">${state.siteTitle}</h1>
             <p class="text-xs font-bold text-[#9D85B2] mb-6">Panel de Administración</p>
             <nav class="space-y-1.5 flex-1">
-              ${tabs.map(t => `
-                <button onclick="setAdminTab('${t.id}')" class="w-full text-left px-4 py-2.5 rounded-xl text-sm font-bold transition ${state.adminTab === t.id ? 'bg-[#8B5CF6] text-white' : 'text-[#4A3B5C] hover:bg-[#F3E8FF]'}">
-                  ${t.label}
-                </button>
-              `).join('')}
+              ${tabs.map(t => `<button onclick="setAdminTab('${t.id}')" class="w-full text-left px-4 py-2.5 rounded-xl text-sm font-bold transition ${state.adminTab === t.id ? 'bg-[#8B5CF6] text-white' : 'text-[#4A3B5C] hover:bg-[#F3E8FF]'}">${t.label}</button>`).join('')}
             </nav>
-            <button onclick="setView('office')" class="mt-6 w-full py-2.5 rounded-xl bg-[#FCE7F3] text-[#BE185D] font-bold text-sm">
-              Ver Consultorio
-            </button>
+            <button onclick="setView('office')" class="mt-6 w-full py-2.5 rounded-xl bg-[#FCE7F3] text-[#BE185D] font-bold text-sm">Ver Consultorio</button>
+            <button onclick="logout()" class="mt-2 w-full py-2.5 rounded-xl bg-[#FEE2E2] text-[#B91C1C] font-bold text-sm">Cerrar sesión</button>
           </aside>
           <main class="flex-1 p-6 md:p-8 overflow-y-auto">
-            <div class="bg-white rounded-3xl shadow-sm border border-[#E9D8FD] p-6">
-              ${content}
-            </div>
+            <div class="bg-white rounded-3xl shadow-sm border border-[#E9D8FD] p-6">${content}</div>
           </main>
         </div>
       `;
     }
 
-    // ==============================
-    // RENDER PRINCIPAL
-    // ==============================
     function render() {
       const app = document.getElementById('app');
       if (state.view === 'admin_login') {
@@ -870,6 +823,7 @@
     }
 
     render();
+    syncFromCloud(false);
   </script>
 </body>
 </html>
